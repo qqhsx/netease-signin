@@ -1,0 +1,29 @@
+name: NetEase Cloud Music Daily Sign-in
+
+on:
+  schedule:
+    - cron: '0 0 * * *'    # 北京时间 08:00
+    - cron: '0 13 * * *'   # 北京时间 21:00，作为补签/复查
+  workflow_dispatch:
+
+concurrency:
+  group: netease-signin
+  cancel-in-progress: false
+
+jobs:
+  sign:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Run sign-in
+        env:
+          NETEASE_COOKIE: ${{ secrets.NETEASE_COOKIE }}
+        run: node netease-signin.js
