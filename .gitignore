@@ -1,0 +1,11 @@
+# 账号凭证，绝对不要提交
+netease-cookie.txt
+
+# 运行产物
+netease-signin.log
+netease-signin-state.json
+
+# 本地临时文件
+node_modules/
+*.tmp
+*.png
