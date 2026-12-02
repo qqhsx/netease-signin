@@ -7,28 +7,33 @@
 
 脚本会在签到前后各查一次状态，只有接口确认「今日已签到 / 今日已打卡」才算成功；网络异常会自动重试，首次核验失败会自动补签一次。
 
-## 配置
+## 推荐方式：手机号 + 密码登录（无需维护 Cookie）
 
-1. 在仓库 Settings → Secrets and variables → Actions → New repository secret 添加：
-   - Name: `NETEASE_COOKIE`
-   - Secret: 浏览器登录后从 Network 复制的完整 Cookie（必须包含 `MUSIC_U` 和 `__csrf`）
+在仓库 Settings → Secrets and variables → Actions → New repository secret 添加：
 
-2. Actions 页面点击 **I want to confirm the workflow is safe** / Enable workflows（首次使用时）。
+- `NETEASE_PHONE`：手机号
+- `NETEASE_PASSWORD`：密码（明文填入即可，脚本内部会做 MD5；GitHub Secret 本身加密存储）
 
-3. 可点 Actions → 选择本工作流 → **Run workflow** 手动测试。
+脚本每次运行时先用这两个 Secret 登录，在内存中拿到当日有效 Cookie 完成签到。这样就不会再遇到 Cookie 隔几天就过期的问题。
+
+如果登录触发短信验证码，自动登录会失败并在日志里提示；这种情况需要改用下面的 Cookie 方式。
+
+## 备用方式：Cookie
+
+- Name: `NETEASE_COOKIE`
+- Secret: 浏览器登录后从 Network 复制的完整 Cookie（必须包含 `MUSIC_U` 和 `__csrf`）
+
+只有没有配置手机号/密码，或账号登录失败时，才会回退到 Cookie。
 
 ## 定时
 
 - 北京时间 08:00 自动签到
 - 北京时间 21:00 再跑一次，用于补签和复查
+- 也可在 Actions 页面点 **Run workflow** 手动测试
 
-GitHub Actions 使用 UTC 时间，且高峰期可能延迟几分钟，属正常现象。
-
-## Cookie 过期
-
-Cookie 通常几周到几个月失效。失效时 Actions 会失败，日志会提示登录态失效。重新登录网页版网易云音乐，复制新的完整 Cookie，更新 `NETEASE_COOKIE` 这个 Secret 即可。
+GitHub Actions 使用 UTC 时间，高峰期可能延迟几分钟，属正常现象。
 
 ## 安全说明
 
-- Cookie 只作为仓库 Secret 保存，不会出现在代码或提交记录里。
+- 账号密码与 Cookie 只作为仓库 Secret 保存，不会出现在代码或提交记录里。
 - 本项目只做日常签到，不刷歌、不绕过风控。
