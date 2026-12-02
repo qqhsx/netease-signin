@@ -58,6 +58,80 @@ function readCookie() {
   return cookie;
 }
 
+function md5(text) {
+  return crypto.createHash('md5').update(text, 'utf8').digest('hex');
+}
+
+function cookiesFromHeaders(headers) {
+  const jar = new Map();
+  let raw = [];
+  if (typeof headers.getSetCookie === 'function') {
+    raw = headers.getSetCookie();
+  } else {
+    const single = headers.get('set-cookie');
+    raw = single ? [single] : [];
+  }
+  for (const item of raw) {
+    const pair = item.split(';')[0].trim();
+    const idx = pair.indexOf('=');
+    if (idx > 0) jar.set(pair.slice(0, idx).trim(), pair.slice(idx + 1).trim());
+  }
+  return jar;
+}
+
+function cookieString(jar) {
+  return [...jar].map(([key, value]) => `${key}=${value}`).join('; ');
+}
+
+async function loginByPhone() {
+  const phone = (process.env.NETEASE_PHONE || '').trim();
+  const password = (process.env.NETEASE_PASSWORD || '').trim();
+  if (!phone || !password) return null;
+
+  const jar = new Map();
+  const init = await fetch(`${BASE_URL}/`, {
+    headers: { 'User-Agent': UA },
+    signal: AbortSignal.timeout(20000),
+  });
+  cookiesFromHeaders(init.headers).forEach((value, key) => jar.set(key, value));
+
+  const csrf = jar.get('__csrf') || '';
+  const params = {
+    phone,
+    countrycode: '86',
+    password: md5(password),
+    rememberLogin: 'true',
+    csrf_token: csrf,
+  };
+  const resp = await fetch(`${BASE_URL}/weapi/login/cellphone`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/x-www-form-urlencoded',
+      'User-Agent': UA,
+      'Referer': 'https://music.163.com/',
+      'Origin': 'https://music.163.com',
+      'Cookie': `${cookieString(jar)}; os=pc; Appver=8.7.01`,
+    },
+    body: weapi(params),
+    signal: AbortSignal.timeout(20000),
+  });
+  cookiesFromHeaders(resp.headers).forEach((value, key) => jar.set(key, value));
+  const json = await resp.json().catch(() => ({}));
+
+  if (json.code !== 200 || !jar.has('MUSIC_U')) {
+    const msg = json.msg || json.message || '无提示';
+    const extra = /验证码|captcha/i.test(msg) || json.captchaId ? '（触发验证码，自动登录暂不支持）' : '';
+    const error = new Error(`手机号登录失败：code=${json.code} msg=${msg}${extra}`);
+    // 密码错误、触发验证码这类确定性失败不重试，避免无意义请求
+    if (/密码错误|验证码|captcha|账号不存在|502/.test(msg) || json.captchaId || json.code === 502) {
+      error.noRetry = true;
+    }
+    throw error;
+  }
+  log(`手机号登录成功：${json.profile?.nickname || phone}`);
+  return { cookie: cookieString(jar), csrfToken: jar.get('__csrf') || csrf };
+}
+
 function cookieValue(cookie, name) {
   const match = cookie.match(new RegExp(`(?:^|;\\s*)${name}=([^;]+)`));
   return match ? match[1] : '';
@@ -370,6 +444,7 @@ async function withRetry(label, fn, attempts = 3) {
     } catch (e) {
       lastError = e;
       log(`${label}第 ${i}/${attempts} 次失败：${e.message}${e.cause ? `（${e.cause.message || e.cause}）` : ''}`);
+      if (e.noRetry) throw e;
       if (i < attempts) await sleep(1500 * i);
     }
   }
@@ -394,21 +469,33 @@ async function retryAction(label, fn, shouldRetry, attempts = 3) {
 
 async function main() {
   log(process.argv.includes('--probe') ? '===== 网易云音乐签到状态查询 =====' : '===== 网易云音乐签到开始 =====');
-  let cookie;
-  try {
-    cookie = readCookie();
-  } catch (e) {
-    log(`错误：${e.message}`);
-    process.exitCode = 2;
-    return;
+  let auth = null;
+  if (process.env.NETEASE_PHONE && process.env.NETEASE_PASSWORD) {
+    try {
+      auth = await withRetry('手机号登录', () => loginByPhone());
+    } catch (e) {
+      log(`账号登录不可用：${e.message}；尝试回退到 Cookie。`);
+    }
   }
-  const csrfToken = cookieValue(cookie, '__csrf');
+  if (!auth) {
+    try {
+      const cookie = readCookie();
+      auth = { cookie, csrfToken: cookieValue(cookie, '__csrf') };
+    } catch (e) {
+      log(`错误：${e.message}`);
+      process.exitCode = 2;
+      return;
+    }
+  }
+  const { cookie, csrfToken } = auth;
 
   try {
     const login = await withRetry('登录校验', () => verifyLogin(cookie, csrfToken));
     if (!login.ok) {
       log(login.text);
-      log('请重新登录网页版网易云音乐并更新 netease-cookie.txt。');
+      log(process.env.NETEASE_PHONE
+        ? '请检查 NETEASE_PHONE / NETEASE_PASSWORD 是否正确，或是否触发了验证码。'
+        : '请重新登录网页版网易云音乐并更新 netease-cookie.txt。');
       process.exitCode = 2;
       return;
     }
