@@ -1,8 +1,9 @@
 name: NetEase Cloud Music Daily Sign-in
 
 on:
-  # 自动定时已关闭：网易对机房 IP 的账号登录有风控（错误码 8810），
-  # 且异地 Cookie 容易失效。保留手动触发，需要时在 Actions 页面点 Run workflow。
+  schedule:
+    - cron: '0 0 * * *'    # 北京时间 08:00 签到
+    - cron: '0 13 * * *'   # 北京时间 21:00 复查/补签
   workflow_dispatch:
 
 concurrency:
@@ -24,7 +25,5 @@ jobs:
 
       - name: Run sign-in
         env:
-          NETEASE_PHONE: ${{ secrets.NETEASE_PHONE }}
-          NETEASE_PASSWORD: ${{ secrets.NETEASE_PASSWORD }}
           NETEASE_COOKIE: ${{ secrets.NETEASE_COOKIE }}
         run: node netease-signin.js
