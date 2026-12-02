@@ -25,5 +25,7 @@ jobs:
 
       - name: Run sign-in
         env:
+          NETEASE_PHONE: ${{ secrets.NETEASE_PHONE }}
+          NETEASE_PASSWORD: ${{ secrets.NETEASE_PASSWORD }}
           NETEASE_COOKIE: ${{ secrets.NETEASE_COOKIE }}
         run: node netease-signin.js
