@@ -26,4 +26,5 @@ jobs:
       - name: Run sign-in
         env:
           NETEASE_COOKIE: ${{ secrets.NETEASE_COOKIE }}
+          SERVERCHAN_SENDKEY: ${{ secrets.SERVERCHAN_SENDKEY }}
         run: node netease-signin.js
