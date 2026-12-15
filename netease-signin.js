@@ -28,14 +28,47 @@ const iv = '0102030405060708';
 const pubKey = '010001';
 const modulus = '00e0b509f6259df8642dbc35662901477df22677ec152b5ff68ace615bb7b725152b3ab17a876aea8a5aa76d2e417629ec4ee341f56135fccf695280104e0312ecbda92557c93870114af6c9d05c4f7f0c3685b7a46bee255932575cce10b424d813cfe4875d3e82047b97ddef52741d546b8e289dc6935b3ece0462db0a22b8e7';
 
+const SESSION_LINES = [];
+
 function log(line) {
   const stamp = new Date().toLocaleString('zh-CN', { hour12: false });
   const text = `[${stamp}] ${line}`;
   console.log(text);
+  SESSION_LINES.push(text);
   try {
     fs.appendFileSync(LOG_FILE, text + '\n', 'utf8');
   } catch (e) {
     // 日志写入失败不影响签到
+  }
+}
+
+// Server酱（ServerChan）推送：SendKey 只从环境变量读取，绝不写入代码或日志。
+// 未配置 SendKey、或使用 --raw/--raw-eapi 调试模式时跳过；推送失败不影响签到结果。
+async function pushNotify(title, summary) {
+  const sendkey = (process.env.SERVERCHAN_SENDKEY || '').trim();
+  if (!sendkey) return;
+  if (process.argv.includes('--raw') || process.argv.includes('--raw-eapi')) return;
+  const parts = [];
+  if (summary) parts.push(summary);
+  if (SESSION_LINES.length) {
+    parts.push('运行日志：', '```', ...SESSION_LINES.slice(-40), '```');
+  }
+  const desp = parts.join('\n\n').slice(0, 8000);
+  try {
+    const resp = await fetch(`https://sctapi.ftqq.com/${encodeURIComponent(sendkey)}.send`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ title: String(title).slice(0, 32), desp }).toString(),
+      signal: AbortSignal.timeout(15000),
+    });
+    const json = await resp.json().catch(() => ({}));
+    if (json.code === 0) {
+      log('Server酱推送成功。');
+    } else {
+      log(`Server酱推送失败：code=${json.code} ${json.message || ''}`);
+    }
+  } catch (e) {
+    log(`Server酱推送异常：${e.message}`);
   }
 }
 
@@ -483,6 +516,7 @@ async function main() {
       auth = { cookie, csrfToken: cookieValue(cookie, '__csrf') };
     } catch (e) {
       log(`错误：${e.message}`);
+      await pushNotify('网易云签到：需要更新 Cookie', `签到未能开始：${e.message}`);
       process.exitCode = 2;
       return;
     }
@@ -493,9 +527,11 @@ async function main() {
     const login = await withRetry('登录校验', () => verifyLogin(cookie, csrfToken));
     if (!login.ok) {
       log(login.text);
-      log(process.env.NETEASE_PHONE
+      const hint = process.env.NETEASE_PHONE
         ? '请检查 NETEASE_PHONE / NETEASE_PASSWORD 是否正确，或是否触发了验证码。'
-        : '请重新登录网页版网易云音乐并更新 netease-cookie.txt。');
+        : '请重新登录网页版网易云音乐并更新 Cookie（云端更新 Secret NETEASE_COOKIE）。';
+      log(hint);
+      await pushNotify('网易云签到失败：登录失效', `${login.text}\n\n${hint}`);
       process.exitCode = 2;
       return;
     }
@@ -558,6 +594,10 @@ async function main() {
       const vip = await vipSignState(cookie, csrfToken);
       log(`黑胶乐签（右）：${vip.text}`);
       console.log(JSON.stringify({ yunbei: before.today, vipSign: vip.record.detail, task: vip.task, month: vip.month }, null, 2));
+      await pushNotify(
+        `网易云签到状态：${before.signed && vip.signed ? '均已完成' : '有未完成项'}`,
+        `${login.nickname}\n云贝签到：${formatProgress(before)}\n黑胶乐签：${vip.text}`,
+      );
       return;
     }
 
@@ -680,15 +720,24 @@ async function main() {
       note: '左侧来自 /weapi/act/modules/signin/v2/progress；右侧以 /eapi/vip-center-bff/task/list + /eapi/vipnewcenter/app/level/user/checkin/month-prize/list 为主，/eapi/vipnewcenter/app/user/sign/info 为兜底（该记录接口存在延迟）',
     });
 
+    const summary = [
+      `账号：${login.nickname}`,
+      `云贝签到：${leftOk ? '已完成' : '未完成'}${after ? `（${formatProgress(after)}）` : ''}`,
+      `黑胶乐签：${rightOk ? '已完成' : '未完成'}${vipAfter ? `（${vipAfter.text}）` : ''}`,
+    ].join('\n');
     if (leftOk && rightOk) {
       log('签到流程结束，两项均已确认完成。');
+      await pushNotify('网易云签到成功', summary);
       process.exitCode = 0;
     } else {
       log('签到流程结束，仍有未完成项，需要关注日志。');
+      await pushNotify('网易云签到部分失败', summary);
       process.exitCode = 1;
     }
   } catch (e) {
-    log(`未预期的错误：${e.stack || e.message}${e.cause ? ` | cause: ${e.cause.message || e.cause}` : ''}`);
+    const msg = `未预期的错误：${e.stack || e.message}${e.cause ? ` | cause: ${e.cause.message || e.cause}` : ''}`;
+    log(msg);
+    await pushNotify('网易云签到异常', msg);
     process.exitCode = 1;
   }
 }
