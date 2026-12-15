@@ -21,6 +21,7 @@
 | Secret | 说明 |
 | --- | --- |
 | `NETEASE_COOKIE` | 浏览器登录后从 Network 复制的完整 Cookie，**必须包含 `MUSIC_U` 和 `__csrf`** |
+| `SERVERCHAN_SENDKEY` | Server酱 SendKey（`SCT` 开头），用于把签到结果推送到微信。不填则不推送。 |
 
 获取 Cookie 的方法：
 
@@ -41,12 +42,26 @@
 
 GitHub Actions 使用 UTC 时间，高峰期可能延迟几分钟，属正常现象。
 
+## 微信推送（Server酱）
+
+配置 `SERVERCHAN_SENDKEY` 后，每次运行都会推送结果到微信：
+
+- 签到成功 / 部分失败 / 登录失效 / Cookie 未配置，都会推送对应消息
+- `--probe` 状态查询也会推送当前签到状态
+- 推送内容含账号、云贝签到与黑胶乐签的核验结果，并附最近 40 行运行日志
+- 推送失败只记日志，不影响签到本身
+
+SendKey 在 https://sct.ftqq.com/sendkey 用微信扫码生成，免费额度每天 5 条（本项目每天 2 次运行，够用）。SendKey 只作为 Secret 保存，不会出现在代码或日志里。
+
 ## 本地运行（可选）
 
 ```bash
 # 把 Cookie 写到脚本同目录的 netease-cookie.txt（第一行整段 Cookie）
 node netease-signin.js          # 签到并核验
 node netease-signin.js --probe  # 只查询状态，不签到
+
+# 本地也要推送时，设置环境变量即可（不写进文件）
+SERVERCHAN_SENDKEY=你的SendKey node netease-signin.js
 ```
 
 日志写入 `netease-signin.log`，签到天数记录到 `netease-signin-state.json`。
