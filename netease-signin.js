@@ -551,54 +551,57 @@ async function retryAction(label, fn, shouldRetry, attempts = 3) {
   return result || { status: 'failed', text: '多次重试后仍未成功' };
 }
 
-async function tryPhoneLogin() {
-  if (!process.env.NETEASE_PHONE || !process.env.NETEASE_PASSWORD) return null;
+// 通过 GitHub Secrets 的 updated_at 追踪 NETEASE_COOKIE 已使用天数（无需额外存储）。
+// 实测 Cookie 约 7 天失效：第 5/6 天的晚间运行各推送一次提前提醒，避免断签。
+async function checkCookieAgeReminder() {
+  const pat = (process.env.GH_PAT || '').trim();
+  if (!pat) return;
+  if (new Date().getUTCHours() < 13) return; // 仅晚间那次运行提醒，避免早晚重复
   try {
-    return await withRetry('手机号登录', () => loginByPhone());
+    const repo = process.env.GITHUB_REPOSITORY || 'qqhsx/netease-signin';
+    const resp = await fetch(`https://api.github.com/repos/${repo}/actions/secrets`, {
+      headers: {
+        Authorization: `Bearer ${pat}`,
+        Accept: 'application/vnd.github+json',
+        'User-Agent': 'netease-signin',
+      },
+      signal: AbortSignal.timeout(15000),
+    });
+    if (!resp.ok) { log(`Cookie 年龄检查失败：HTTP ${resp.status}`); return; }
+    const data = await resp.json();
+    const item = (data.secrets || []).find(s => s.name === 'NETEASE_COOKIE');
+    if (!item || !item.updated_at) return;
+    const ageDays = Math.floor((Date.now() - new Date(item.updated_at).getTime()) / 86400000);
+    log(`NETEASE_COOKIE 已使用 ${ageDays} 天`);
+    if (ageDays >= 5 && ageDays <= 6) {
+      await pushNotify(
+        '网易云 Cookie 即将到期',
+        `当前 NETEASE_COOKIE 已使用 ${ageDays} 天（实测约 7 天失效），建议尽快重新登录网页版网易云并更新 Secret NETEASE_COOKIE，以免断签。`
+      );
+    }
   } catch (e) {
-    log(`账号登录不可用：${e.message}`);
-    return null;
+    log(`Cookie 年龄检查异常：${e.message}`);
   }
 }
 
 async function main() {
   log(process.argv.includes('--probe') ? '===== 网易云音乐签到状态查询 =====' : '===== 网易云音乐签到开始 =====');
-  // Cookie 优先：日常直连零风控压力；仅当 Cookie 缺失/失效时才尝试账号密码登录续期
-  let auth = null;
+  let cookie, csrfToken;
   try {
-    const cookie = readCookie();
-    auth = { cookie, csrfToken: cookieValue(cookie, '__csrf') };
+    cookie = readCookie();
+    csrfToken = cookieValue(cookie, '__csrf');
   } catch (e) {
-    log(`Cookie 不可用：${e.message}`);
-  }
-  let triedPhoneLogin = false;
-  if (!auth) {
-    auth = await tryPhoneLogin();
-    triedPhoneLogin = true;
-  }
-  if (!auth) {
-    log('错误：无可用 Cookie，且账号登录不可用');
-    await pushNotify('网易云签到：需要更新 Cookie', '签到未能开始：无可用 Cookie，账号登录亦不可用。');
+    log(`错误：${e.message}`);
+    await pushNotify('网易云签到：需要更新 Cookie', `签到未能开始：${e.message}`);
     process.exitCode = 2;
     return;
   }
-  let { cookie, csrfToken } = auth;
 
   try {
-    let login = await withRetry('登录校验', () => verifyLogin(cookie, csrfToken));
-    if (!login.ok && !triedPhoneLogin) {
-      log('Cookie 已失效，尝试账号密码登录自动续期...');
-      const phoneAuth = await tryPhoneLogin();
-      if (phoneAuth) {
-        ({ cookie, csrfToken } = phoneAuth);
-        login = await withRetry('登录校验', () => verifyLogin(cookie, csrfToken));
-      }
-    }
+    const login = await withRetry('登录校验', () => verifyLogin(cookie, csrfToken));
     if (!login.ok) {
       log(login.text);
-      const hint = process.env.NETEASE_PHONE
-        ? '请检查 NETEASE_PHONE / NETEASE_PASSWORD 是否正确，或是否触发了验证码。'
-        : '请重新登录网页版网易云音乐并更新 Cookie（云端更新 Secret NETEASE_COOKIE）。';
+      const hint = '请重新登录网页版网易云音乐并更新 Cookie（云端更新 Secret NETEASE_COOKIE）。';
       log(hint);
       await pushNotify('网易云签到失败：登录失效', `${login.text}\n\n${hint}`);
       process.exitCode = 2;
@@ -797,10 +800,12 @@ async function main() {
     if (leftOk && rightOk) {
       log('签到流程结束，两项均已确认完成。');
       await pushNotify('网易云签到成功', summary);
+      await checkCookieAgeReminder();
       process.exitCode = 0;
     } else {
       log('签到流程结束，仍有未完成项，需要关注日志。');
       await pushNotify('网易云签到部分失败', summary);
+      await checkCookieAgeReminder();
       process.exitCode = 1;
     }
   } catch (e) {
