@@ -23,14 +23,8 @@ jobs:
         with:
           node-version: '22'
 
-      - name: Install secret encryption dep
-        # 仅用于账号登录成功后加密写回 NETEASE_COOKIE，安装失败不影响签到
-        run: npm install --no-save --no-package-lock libsodium-wrappers || true
-
       - name: Run sign-in
         env:
-          NETEASE_PHONE: ${{ secrets.NETEASE_PHONE }}
-          NETEASE_PASSWORD: ${{ secrets.NETEASE_PASSWORD }}
           GH_PAT: ${{ secrets.GH_PAT }}
           NETEASE_COOKIE: ${{ secrets.NETEASE_COOKIE }}
           SERVERCHAN_SENDKEY: ${{ secrets.SERVERCHAN_SENDKEY }}
