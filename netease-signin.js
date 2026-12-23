@@ -180,7 +180,9 @@ async function updateCookieSecret(cookie) {
     return false;
   }
   try {
-    const nacl = require('tweetnacl');
+    // libsodium-wrappers 的 crypto_box_seal 与 GitHub Secrets 官方加密规范完全一致
+    const sodium = require('libsodium-wrappers');
+    await sodium.ready;
     const repo = process.env.GITHUB_REPOSITORY || 'qqhsx/netease-signin';
     const base = `https://api.github.com/repos/${repo}/actions/secrets`;
     const headers = {
@@ -192,7 +194,7 @@ async function updateCookieSecret(cookie) {
     const pkResp = await fetch(`${base}/public-key`, { headers, signal: AbortSignal.timeout(15000) });
     if (!pkResp.ok) throw new Error(`获取公钥失败 HTTP ${pkResp.status}`);
     const pkInfo = await pkResp.json();
-    const sealed = nacl.box.seal(Buffer.from(cookie, 'utf8'), Buffer.from(pkInfo.key, 'base64'));
+    const sealed = sodium.crypto_box_seal(Buffer.from(cookie, 'utf8'), Buffer.from(pkInfo.key, 'base64'));
     const putResp = await fetch(`${base}/NETEASE_COOKIE`, {
       method: 'PUT',
       headers,
@@ -549,31 +551,49 @@ async function retryAction(label, fn, shouldRetry, attempts = 3) {
   return result || { status: 'failed', text: '多次重试后仍未成功' };
 }
 
+async function tryPhoneLogin() {
+  if (!process.env.NETEASE_PHONE || !process.env.NETEASE_PASSWORD) return null;
+  try {
+    return await withRetry('手机号登录', () => loginByPhone());
+  } catch (e) {
+    log(`账号登录不可用：${e.message}`);
+    return null;
+  }
+}
+
 async function main() {
   log(process.argv.includes('--probe') ? '===== 网易云音乐签到状态查询 =====' : '===== 网易云音乐签到开始 =====');
+  // Cookie 优先：日常直连零风控压力；仅当 Cookie 缺失/失效时才尝试账号密码登录续期
   let auth = null;
-  if (process.env.NETEASE_PHONE && process.env.NETEASE_PASSWORD) {
-    try {
-      auth = await withRetry('手机号登录', () => loginByPhone());
-    } catch (e) {
-      log(`账号登录不可用：${e.message}；尝试回退到 Cookie。`);
-    }
+  try {
+    const cookie = readCookie();
+    auth = { cookie, csrfToken: cookieValue(cookie, '__csrf') };
+  } catch (e) {
+    log(`Cookie 不可用：${e.message}`);
+  }
+  let triedPhoneLogin = false;
+  if (!auth) {
+    auth = await tryPhoneLogin();
+    triedPhoneLogin = true;
   }
   if (!auth) {
-    try {
-      const cookie = readCookie();
-      auth = { cookie, csrfToken: cookieValue(cookie, '__csrf') };
-    } catch (e) {
-      log(`错误：${e.message}`);
-      await pushNotify('网易云签到：需要更新 Cookie', `签到未能开始：${e.message}`);
-      process.exitCode = 2;
-      return;
-    }
+    log('错误：无可用 Cookie，且账号登录不可用');
+    await pushNotify('网易云签到：需要更新 Cookie', '签到未能开始：无可用 Cookie，账号登录亦不可用。');
+    process.exitCode = 2;
+    return;
   }
-  const { cookie, csrfToken } = auth;
+  let { cookie, csrfToken } = auth;
 
   try {
-    const login = await withRetry('登录校验', () => verifyLogin(cookie, csrfToken));
+    let login = await withRetry('登录校验', () => verifyLogin(cookie, csrfToken));
+    if (!login.ok && !triedPhoneLogin) {
+      log('Cookie 已失效，尝试账号密码登录自动续期...');
+      const phoneAuth = await tryPhoneLogin();
+      if (phoneAuth) {
+        ({ cookie, csrfToken } = phoneAuth);
+        login = await withRetry('登录校验', () => verifyLogin(cookie, csrfToken));
+      }
+    }
     if (!login.ok) {
       log(login.text);
       const hint = process.env.NETEASE_PHONE
