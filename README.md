@@ -21,7 +21,8 @@
 | Secret | 说明 |
 | --- | --- |
 | `NETEASE_COOKIE` | 浏览器登录后从 Network 复制的完整 Cookie，**必须包含 `MUSIC_U` 和 `__csrf`** |
-| `SERVERCHAN_SENDKEY` | Server酱 SendKey（`SCT` 开头），用于把签到结果推送到微信。不填则不推送。 |
+| `SERVERCHAN_SENDKEY` | Server酱 SendKey（`SCT` 开头），用于把签到结果和 Cookie 到期提醒推送到微信。不填则不推送。 |
+| `GH_PAT` | 用于读取 `NETEASE_COOKIE` 的更新时间以计算 Cookie 年龄（只需本仓库 Secrets 读权限），实现提前到期提醒；不填则不提醒，不影响签到。 |
 
 获取 Cookie 的方法：
 
@@ -30,14 +31,14 @@
 3. 点任意一个发往 `music.163.com` 的请求 → Headers 里复制整段 `Cookie:` 的值
 4. 填入仓库 Secret `NETEASE_COOKIE`
 
-> 脚本也支持 `NETEASE_PHONE` / `NETEASE_PASSWORD` 账号密码登录，但**不推荐**：GitHub Actions 等机房 IP 会触发网易风控（`code=8810 您当前的网络环境存在安全风险`），本地云主机同样如此。实测账号密码登录不可用，只能走 Cookie。
+> 账号密码登录已实测不可用：GitHub Actions 机房 IP 会触发网易风控 `code=8810 您当前的网络环境存在安全风险`（2026-12-23 复测依旧如此），因此本项目只用 Cookie，不启用账号密码登录。
 
 > `/weapi/login/token/refresh` 实测无法续期：接口返回 `code=200`，但不会下发新的 `MUSIC_U`，因此 Cookie 过期后必须重新登录复制，没有自动续期办法。
 
 ## 定时
 
-- 北京时间 **08:00** 自动签到
-- 北京时间 **21:00** 再跑一次，用于复查和补签
+- 北京时间 **08:17** 自动签到（错峰避开整点高峰）
+- 北京时间 **21:17** 再跑一次，用于复查和补签
 - 也可在 Actions 页面点 **Run workflow** 手动触发
 
 GitHub Actions 使用 UTC 时间，高峰期可能延迟几分钟，属正常现象。
@@ -66,9 +67,13 @@ SERVERCHAN_SENDKEY=你的SendKey node netease-signin.js
 
 日志写入 `netease-signin.log`，签到天数记录到 `netease-signin-state.json`。
 
-## Cookie 过期
+## Cookie 过期与提前提醒
 
-Cookie 一般几周到几个月会过期。过期时 Actions 日志会提示「Cookie 无效或未登录」，按上面的方法重新从浏览器复制完整 Cookie，更新 Secret `NETEASE_COOKIE` 即可。
+实测 `NETEASE_COOKIE` 大约 **7 天**左右会失效（受登录环境、设备等因素影响，也可能更短或更长）。
+
+- 配置 `GH_PAT` + `SERVERCHAN_SENDKEY` 后，脚本会通过 GitHub API 读取 `NETEASE_COOKIE` 的更新时间计算已使用天数，在**第 5、6 天的 21:17 运行**时各推送一次「网易云 Cookie 即将到期」微信提醒，便于提前更新、避免断签。
+- 若 Cookie 已失效，登录校验失败时也会立即推送「网易云签到失败：登录失效」提醒，Actions 运行标红。
+- 更新方式：按上面的方法重新从浏览器复制完整 Cookie，更新 Secret `NETEASE_COOKIE` 即可；更新时间刷新后，提前提醒会自动重新计时。
 
 ## 安全说明
 
