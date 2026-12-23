@@ -155,14 +155,63 @@ async function loginByPhone() {
     const msg = json.msg || json.message || '无提示';
     const extra = /验证码|captcha/i.test(msg) || json.captchaId ? '（触发验证码，自动登录暂不支持）' : '';
     const error = new Error(`手机号登录失败：code=${json.code} msg=${msg}${extra}`);
-    // 密码错误、触发验证码这类确定性失败不重试，避免无意义请求
-    if (/密码错误|验证码|captcha|账号不存在|502/.test(msg) || json.captchaId || json.code === 502) {
+    // 密码错误、触发验证码、8810 机房风控这类确定性失败不重试，避免无意义请求
+    if (/密码错误|验证码|captcha|账号不存在|502|8810|网络环境存在安全风险/.test(msg) || json.captchaId || json.code === 502 || json.code === 8810) {
       error.noRetry = true;
     }
     throw error;
   }
   log(`手机号登录成功：${json.profile?.nickname || phone}`);
-  return { cookie: cookieString(jar), csrfToken: jar.get('__csrf') || csrf };
+  const result = { cookie: cookieString(jar), csrfToken: jar.get('__csrf') || csrf };
+  // 账号登录成功即自动写回 NETEASE_COOKIE secret，实现 Cookie 自愈续期
+  if (result.cookie.includes('MUSIC_U=') && result.cookie.includes('__csrf=')) {
+    await updateCookieSecret(result.cookie);
+  } else {
+    log('登录结果缺少 MUSIC_U 或 __csrf，跳过写回 Cookie secret');
+  }
+  return result;
+}
+
+// 用 GH_PAT + tweetnacl (libsodium sealed box) 把新 Cookie 加密写回仓库 secret
+async function updateCookieSecret(cookie) {
+  const pat = (process.env.GH_PAT || '').trim();
+  if (!pat) {
+    log('未配置 GH_PAT，跳过写回 NETEASE_COOKIE secret');
+    return false;
+  }
+  try {
+    const nacl = require('tweetnacl');
+    const repo = process.env.GITHUB_REPOSITORY || 'qqhsx/netease-signin';
+    const base = `https://api.github.com/repos/${repo}/actions/secrets`;
+    const headers = {
+      Authorization: `Bearer ${pat}`,
+      Accept: 'application/vnd.github+json',
+      'X-GitHub-Api-Version': '2022-11-28',
+      'User-Agent': 'netease-signin',
+    };
+    const pkResp = await fetch(`${base}/public-key`, { headers, signal: AbortSignal.timeout(15000) });
+    if (!pkResp.ok) throw new Error(`获取公钥失败 HTTP ${pkResp.status}`);
+    const pkInfo = await pkResp.json();
+    const sealed = nacl.box.seal(Buffer.from(cookie, 'utf8'), Buffer.from(pkInfo.key, 'base64'));
+    const putResp = await fetch(`${base}/NETEASE_COOKIE`, {
+      method: 'PUT',
+      headers,
+      body: JSON.stringify({
+        encrypted_value: Buffer.from(sealed).toString('base64'),
+        key_id: pkInfo.key_id,
+      }),
+      signal: AbortSignal.timeout(15000),
+    });
+    if (!putResp.ok) {
+      const errText = await putResp.text().catch(() => '');
+      throw new Error(`写回 secret 失败 HTTP ${putResp.status} ${errText.slice(0, 120)}`);
+    }
+    log('已自动写回 NETEASE_COOKIE secret（账号登录自动续期成功）');
+    return true;
+  } catch (e) {
+    log(`写回 NETEASE_COOKIE secret 失败：${e.message}`);
+    return false;
+  }
 }
 
 function cookieValue(cookie, name) {
