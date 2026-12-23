@@ -2,8 +2,8 @@ name: NetEase Cloud Music Daily Sign-in
 
 on:
   schedule:
-    - cron: '0 0 * * *'    # 北京时间 08:00 签到
-    - cron: '0 13 * * *'   # 北京时间 21:00 复查/补签
+    - cron: '17 0 * * *'   # 北京时间 08:17 签到（错峰避开整点高峰）
+    - cron: '17 13 * * *'  # 北京时间 21:17 复查/补签
   workflow_dispatch:
 
 concurrency:
@@ -23,8 +23,15 @@ jobs:
         with:
           node-version: '22'
 
+      - name: Install secret encryption dep
+        # 仅用于账号登录成功后加密写回 NETEASE_COOKIE，安装失败不影响签到
+        run: npm install --no-save --no-package-lock tweetnacl || true
+
       - name: Run sign-in
         env:
+          NETEASE_PHONE: ${{ secrets.NETEASE_PHONE }}
+          NETEASE_PASSWORD: ${{ secrets.NETEASE_PASSWORD }}
+          GH_PAT: ${{ secrets.GH_PAT }}
           NETEASE_COOKIE: ${{ secrets.NETEASE_COOKIE }}
           SERVERCHAN_SENDKEY: ${{ secrets.SERVERCHAN_SENDKEY }}
         run: node netease-signin.js
