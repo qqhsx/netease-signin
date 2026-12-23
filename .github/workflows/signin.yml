@@ -25,7 +25,7 @@ jobs:
 
       - name: Install secret encryption dep
         # 仅用于账号登录成功后加密写回 NETEASE_COOKIE，安装失败不影响签到
-        run: npm install --no-save --no-package-lock tweetnacl || true
+        run: npm install --no-save --no-package-lock libsodium-wrappers || true
 
       - name: Run sign-in
         env:
